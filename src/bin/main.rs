@@ -5,8 +5,10 @@ use esp_hal::{
     delay::Delay,
     gpio::{Level, Output, OutputConfig},
     main,
+    rng::Rng,
 };
 use esp_println::println;
+use heapless::Vec;
 use sha2::{Digest, Sha256};
 
 esp_bootloader_esp_idf::esp_app_desc!();
@@ -16,63 +18,54 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
     loop {}
 }
 
-// Hash simples
-fn hash(data: &str, nonce: u32) -> [u8; 32] {
+fn hash(data: u8, nonce: u32) -> [u8; 32] {
     let mut hasher = Sha256::new();
-    hasher.update(data.as_bytes());
+    hasher.update(data.to_be_bytes());
     hasher.update(&nonce.to_le_bytes());
     hasher.finalize().into()
 }
 
 // Verifica zeros no início
 fn check_zeros(hash: &[u8; 32], zeros: usize) -> bool {
-    for i in 0..(zeros / 8) {
-        if hash[i] != 0 {
-            return false;
-        }
-    }
-    true
+    hash[..zeros].iter().all(|&byte| byte == 0u8)
 }
 
-// Pisca LED
 fn blink(led: &mut Output, delay: &mut Delay) {
-    for _ in 0..3 {
-        led.set_high();
-        delay.delay_millis(200);
-        led.set_low();
-        delay.delay_millis(200);
-    }
+    led.set_high();
+    delay.delay_millis(200);
+    led.set_low();
+    delay.delay_millis(200);
 }
 
 #[main]
 fn main() -> ! {
     let peripherals = esp_hal::init(esp_hal::Config::default());
-    
-    let mut led = Output::new(peripherals.GPIO2, Level::Low, OutputConfig::default());
+
+    // Configurar RNG nativo do ESP32 para gerar números aleatórios verdadeiros
+    let mut rng = Rng::new(peripherals.RNG);
+
+    let mut led: Output<'_> = Output::new(peripherals.GPIO2, Level::Low, OutputConfig::default());
     let mut delay = Delay::new();
-    
-    println!("Kale Miner!");
-    
+
+    println!("Kale Miner Start!");
+
     let mut nonce = 0;
-    let mut block = 1;
-    
+    let mut entropy = 1; //(rng.random() & 0xFF) as u8;
+
     loop {
-        println!("Bloco {}", block);
-        
-        // Minera
-        loop {
-            let hash_result = hash("Kale", nonce);
-            if check_zeros(&hash_result, block) {
-                println!("Minerado! Nonce: {}", nonce);
-                break;
-            }
-            nonce += 1;
+        let hash_result = hash(entropy, nonce);
+
+        if nonce % 50000 == 0 {
+            println!("Entropy: {} | Nonce {}", entropy, nonce);
         }
-        
-        // Pisca LED
-        blink(&mut led, &mut delay);
-        
-        block += 1;
-        delay.delay_millis(1000);
+
+        if check_zeros(&hash_result, 2 as usize) {
+            blink(&mut led, &mut delay);
+            println!("NONCE: {} | HASH: {:?}", nonce, hash_result);
+            nonce = 0;
+            entropy = (rng.random() & 0xFF) as u8;
+        }
+
+        nonce += 1;
     }
 }
